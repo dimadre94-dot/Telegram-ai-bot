@@ -1219,3 +1219,27 @@ async def button_handler(update, context):
             reply_markup=region_keyboard(page)
         )
         return
+
+# ==========================================
+# ЗАПУСК TELEGRAM BOT
+# ==========================================
+
+def main():
+    init_db()
+
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .build()
+    )
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("admin", admin_start))
+
+    logger.info("BOT STARTED SUCCESSFULLY")
+
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
