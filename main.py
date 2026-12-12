@@ -186,26 +186,49 @@ async def handle_text(update, context):
     message = update.message.text
 
     # Сообщения администратора
+    
+    # Сообщения администратора
     if user.id == ADMIN_ID:
-        if update.message.reply_to_message:
-            notice_id = update.message.reply_to_message.message_id
-            customer_id = context.bot_data.get(
-                "admin_notices", {}
-            ).get(notice_id)
+        reply = update.message.reply_to_message
 
-            if customer_id:
-                try:
-                    await context.bot.send_message(
-                        customer_id,
-                        message
-                    )
-                    await update.message.reply_text(
-                        "Твой ответ отправлен покупателю."
-                    )
-                except Exception:
-                    await update.message.reply_text(
-                        "Не удалось отправить ответ."
-                    )
+        if not reply:
+            await update.message.reply_text(
+                "Чтобы ответить покупателю, нажми «Ответить» "
+                "на его уведомлении."
+            )
+            return
+
+        import re
+
+        match = re.search(
+            r"ID:\s*(-?\d+)",
+            reply.text or ""
+        )
+
+        if not match:
+            await update.message.reply_text(
+                "Не удалось определить покупателя. "
+                "Ответь непосредственно на уведомление."
+            )
+            return
+
+        customer_id = int(match.group(1))
+
+        try:
+            await context.bot.send_message(
+                chat_id=customer_id,
+                text=update.message.text
+            )
+            await update.message.reply_text(
+                "Готово! Твой ответ отправлен покупателю."
+            )
+        except Exception:
+            log.exception("Ошибка отправки личного ответа")
+            await update.message.reply_text(
+                "Не удалось отправить сообщение. "
+                "Проверь, не заблокировал ли покупатель бота."
+            )
+
         return
 
     # Уведомляем администратора о каждом сообщении
