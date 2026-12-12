@@ -1210,5 +1210,13 @@ async def button_handler(update, context):
 
     # ОБЛАСТИ
 
+        # ОБЛАСТИ
+
     if data.startswith("regions_page:"):
-page = int(data.split(":")[1])
+        page = int(data.split(":")[1])
+
+        await query.edit_message_text(
+            "🇺🇦 Выберите область:",
+            reply_markup=region_keyboard(page)
+        )
+        return
