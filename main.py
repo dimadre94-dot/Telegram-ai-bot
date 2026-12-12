@@ -1210,4 +1210,4 @@ async def button_handler(update, context):
 
     # ОБЛАСТИ
 
-    if data.startswith("regions_page
+    if data.startswith("regions_page:"):
