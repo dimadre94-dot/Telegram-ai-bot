@@ -1197,6 +1197,7 @@ async def button_handler(update, context):
         )
         return
 
+    
     if data == "admin_home":
         if not admin:
             return
@@ -1209,8 +1210,6 @@ async def button_handler(update, context):
         return
 
     # ОБЛАСТИ
-
-        # ОБЛАСТИ
 
     if data.startswith("regions_page:"):
         page = int(data.split(":")[1])
