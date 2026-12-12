@@ -1,1342 +1,547 @@
 
-# ==========================================
-# TELEGRAM BOT — НОВАЯ ВЕРСИЯ
-# ЧАСТЬ 1 ИЗ 4
-# ОСНОВА И БАЗА ДАННЫХ
-# ==========================================
-
 import os
-import json
-import logging
 import sqlite3
-
-from datetime import datetime
+import logging
 
 from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    ReplyKeyboardMarkup,
-    KeyboardButton,
-    ReplyKeyboardRemove,
+    Update, InlineKeyboardButton, InlineKeyboardMarkup
 )
-
 from telegram.ext import (
-    Application,
-    CommandHandler,
-    CallbackQueryHandler,
-    MessageHandler,
-    ContextTypes,
-    filters,
+    Application, CommandHandler, CallbackQueryHandler,
+    MessageHandler, ContextTypes, filters
 )
 
-# ==========================================
-# НАСТРОЙКИ
-# ==========================================
+# =============== SETTINGS ===============
 
-TOKEN = os.getenv("TELEGRAM_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+TOKEN = os.environ["TELEGRAM_TOKEN"]
+ADMIN_ID = int(os.environ["ADMIN_ID"])
+DB = "shop.db"
 
-DB_NAME = "bot_database.db"
-
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
-
-logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger(__name__)
 
 
-# ==========================================
-# БАЗА ДАННЫХ
-# ==========================================
+# =============== DATABASE ===============
 
-def connect():
-    return sqlite3.connect(DB_NAME)
+def db():
+    return sqlite3.connect(DB)
 
 
 def init_db():
-    with connect() as con:
-
+    with db() as con:
         con.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                user_id INTEGER PRIMARY KEY,
-                username TEXT,
-                name TEXT
-            )
+        CREATE TABLE IF NOT EXISTS products(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            description TEXT,
+            price REAL NOT NULL,
+            photo TEXT
+        )
+        """)
+        con.execute("""
+        CREATE TABLE IF NOT EXISTS orders(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            product TEXT,
+            quantity INTEGER,
+            price REAL,
+            city TEXT,
+            address TEXT,
+            payment TEXT,
+            status TEXT DEFAULT 'Новый'
+        )
         """)
 
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS regions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT UNIQUE NOT NULL
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS cities (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                region_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                FOREIGN KEY(region_id) REFERENCES regions(id)
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS districts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                city_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                FOREIGN KEY(city_id) REFERENCES cities(id)
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS products (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                description TEXT DEFAULT '',
-                photo TEXT DEFAULT '',
-                active INTEGER DEFAULT 1
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS product_options (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                product_id INTEGER NOT NULL,
-                option_name TEXT NOT NULL,
-                price REAL NOT NULL,
-                FOREIGN KEY(product_id) REFERENCES products(id)
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS answers (
-                answer_key TEXT PRIMARY KEY,
-                answer_text TEXT NOT NULL
-            )
-        """)
-
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS requests (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                region TEXT,
-                city TEXT,
-                district TEXT,
-                product TEXT,
-                option_name TEXT,
-                price REAL DEFAULT 0,
-                status TEXT DEFAULT 'Новая',
-                created_at TEXT
-            )
-        """)
-
-        defaults = {
-            "chat": "Раздел чата пока настраивается.",
-            "forum": "Раздел форума пока настраивается.",
-            "taxi": "Информация о доставке такси пока настраивается.",
-            "post": "Информация о доставке почтой пока настраивается.",
-        }
-
-        for key, value in defaults.items():
-            con.execute(
-                """
-                INSERT OR IGNORE INTO answers
-                (answer_key, answer_text)
-                VALUES (?, ?)
-                """,
-                (key, value)
-            )
-
-        con.commit()
-
-
-# ==========================================
-# ПРОВЕРКА АДМИНИСТРАТОРА
-# ==========================================
 
 def is_admin(user_id):
-    return user_id == ADMIN_ID and ADMIN_ID != 0
+    return user_id == ADMIN_ID
 
 
-# ==========================================
-# СОХРАНЕНИЕ ПОЛЬЗОВАТЕЛЕЙ
-# ==========================================
+# =============== KEYBOARDS ===============
 
-def save_user(user):
-    with connect() as con:
-        con.execute(
-            """
-            INSERT OR REPLACE INTO users
-            (user_id, username, name)
-            VALUES (?, ?, ?)
-            """,
-            (
-                user.id,
-                user.username or "",
-                user.full_name or ""
-            )
-        )
+def main_menu():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛍 Каталог товаров", callback_data="catalog")],
+        [InlineKeyboardButton("ℹ️ Информация", callback_data="info")]
+    ])
 
-
-# ==========================================
-# ПОЛУЧЕНИЕ ОТВЕТОВ
-# ==========================================
-
-def get_answer(key):
-    with connect() as con:
-        result = con.execute(
-            "SELECT answer_text FROM answers WHERE answer_key=?",
-            (key,)
-        ).fetchone()
-
-    return result[0] if result else "Ответ пока не настроен."
-
-
-def set_answer(key, value):
-    with connect() as con:
-        con.execute(
-            """
-            INSERT OR REPLACE INTO answers
-            (answer_key, answer_text)
-            VALUES (?, ?)
-            """,
-            (key, value)
-        )
-
-
-# ==========================================
-# КЛИЕНТСКОЕ МЕНЮ
-# ==========================================
-
-def client_menu():
-    return ReplyKeyboardMarkup(
-        [
-            [KeyboardButton("🏙 Город")],
-            [KeyboardButton("🛍 Выбрать товар")],
-            [KeyboardButton("👨‍💻 Связь с оператором")],
-            [
-                KeyboardButton("💬 Чат"),
-                KeyboardButton("👥 Форум")
-            ],
-            [
-                KeyboardButton("🚕 Доставка такси"),
-                KeyboardButton("📦 Доставка почтой")
-            ],
-        ],
-        resize_keyboard=True
-    )
-
-
-# ==========================================
-# АДМИНСКОЕ МЕНЮ
-# ==========================================
 
 def admin_menu():
-    return ReplyKeyboardMarkup(
-        [
-            [KeyboardButton("📦 Товары")],
-            [KeyboardButton("🏙 Города")],
-            [KeyboardButton("✏️ Ответы")],
-            [KeyboardButton("📩 Заявки")],
-            [KeyboardButton("👥 Клиенты")],
-            [KeyboardButton("⬅️ Назад")],
-        ],
-        resize_keyboard=True
-    )
-
-
-# ==========================================
-# КНОПКА НАЗАД
-# ==========================================
-
-def back_button(callback):
-    return [
-        InlineKeyboardButton(
-            "⬅️ Назад",
-            callback_data=callback
-        )
-    ]
-
-
-# ==========================================
-# СПИСОК ОБЛАСТЕЙ
-# ==========================================
-
-def get_regions():
-    with connect() as con:
-        return con.execute(
-            "SELECT id, name FROM regions ORDER BY name"
-        ).fetchall()
-
-
-# ==========================================
-# СПИСОК ГОРОДОВ
-# ==========================================
-
-def get_cities(region_id):
-    with connect() as con:
-        return con.execute(
-            """
-            SELECT id, name
-            FROM cities
-            WHERE region_id=?
-            ORDER BY name
-            """,
-            (region_id,)
-        ).fetchall()
-
-
-# ==========================================
-# СПИСОК РАЙОНОВ
-# ==========================================
-
-def get_districts(city_id):
-    with connect() as con:
-        return con.execute(
-            """
-            SELECT id, name
-            FROM districts
-            WHERE city_id=?
-            ORDER BY name
-            """,
-            (city_id,)
-        ).fetchall()
-
-
-# ==========================================
-# КЛАВИАТУРА ОБЛАСТЕЙ
-# ==========================================
-
-def region_keyboard(page=0):
-    regions = get_regions()
-
-    per_page = 10
-    start = page * per_page
-    selected = regions[start:start + per_page]
-
-    keyboard = []
-
-    for region_id, name in selected:
-        keyboard.append([
-            InlineKeyboardButton(
-                name,
-                callback_data=f"region:{region_id}"
-            )
-        ])
-
-    navigation = []
-
-    if page > 0:
-        navigation.append(
-            InlineKeyboardButton(
-                "⬅️",
-                callback_data=f"regions_page:{page - 1}"
-            )
-        )
-
-    if start + per_page < len(regions):
-        navigation.append(
-            InlineKeyboardButton(
-                "➡️",
-                callback_data=f"regions_page:{page + 1}"
-            )
-        )
-
-    if navigation:
-        keyboard.append(navigation)
-
-    keyboard.append(back_button("client_home")[0])
-
-    return InlineKeyboardMarkup(keyboard)
-
-
-# ==========================================
-# КЛАВИАТУРА ГОРОДОВ
-# ==========================================
-
-def city_keyboard(region_id, page=0):
-    cities = get_cities(region_id)
-
-    per_page = 10
-    start = page * per_page
-    selected = cities[start:start + per_page]
-
-    keyboard = []
-
-    for city_id, name in selected:
-        keyboard.append([
-            InlineKeyboardButton(
-                name,
-                callback_data=f"city:{city_id}"
-            )
-        ])
-
-    navigation = []
-
-    if page > 0:
-        navigation.append(
-            InlineKeyboardButton(
-                "⬅️",
-                callback_data=f"cities_page:{page - 1}"
-            )
-        )
-
-    if start + per_page < len(cities):
-        navigation.append(
-            InlineKeyboardButton(
-                "➡️",
-                callback_data=f"cities_page:{page + 1}"
-            )
-        )
-
-    if navigation:
-        keyboard.append(navigation)
-
-    keyboard.append(back_button("back_regions")[0])
-
-    return InlineKeyboardMarkup(keyboard)
-
-
-# ==========================================
-# КЛАВИАТУРА РАЙОНОВ
-# ==========================================
-
-def district_keyboard(city_id):
-    districts = get_districts(city_id)
-
-    keyboard = []
-
-    for district_id, name in districts:
-        keyboard.append([
-            InlineKeyboardButton(
-                name,
-                callback_data=f"district:{district_id}"
-            )
-        ])
-
-    keyboard.append([
-        InlineKeyboardButton(
-            "Продолжить без выбора района",
-            callback_data="no_district"
-        )
-    ])
-
-    keyboard.append(back_button("back_cities"))
-
-    return InlineKeyboardMarkup(keyboard)
-
-
-# ==========================================
-# КЛАВИАТУРА ТОВАРОВ
-# ==========================================
-
-def product_keyboard(page=0):
-    with connect() as con:
-        products = con.execute(
-            """
-            SELECT id, name
-            FROM products
-            WHERE active=1
-            ORDER BY name
-            """
-        ).fetchall()
-
-    per_page = 10
-    start = page * per_page
-    selected = products[start:start + per_page]
-
-    keyboard = []
-
-    for product_id, name in selected:
-        keyboard.append([
-            InlineKeyboardButton(
-                name,
-                callback_data=f"product:{product_id}"
-            )
-        ])
-
-    navigation = []
-
-    if page > 0:
-        navigation.append(
-            InlineKeyboardButton(
-                "⬅️",
-                callback_data=f"products_page:{page - 1}"
-            )
-        )
-
-    if start + per_page < len(products):
-        navigation.append(
-            InlineKeyboardButton(
-                "➡️",
-                callback_data=f"products_page:{page + 1}"
-            )
-        )
-
-    if navigation:
-        keyboard.append(navigation)
-
-    keyboard.append(back_button("client_home"))
-
-    return InlineKeyboardMarkup(keyboard)
-
-
-# ==========================================
-# КЛАВИАТУРА АДМИНИСТРАТОРА
-# ==========================================
-
-def admin_product_keyboard(product_id):
     return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(
-                "Изменить название",
-                callback_data=f"edit_name:{product_id}"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "Изменить описание",
-                callback_data=f"edit_description:{product_id}"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "Изменить фото",
-                callback_data=f"edit_photo:{product_id}"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "Изменить цены",
-                callback_data=f"edit_prices:{product_id}"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "Удалить товар",
-                callback_data=f"delete_product:{product_id}"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "⬅️ Назад",
-                callback_data="admin_products"
-            )
-        ]
+        [InlineKeyboardButton("📦 Товары", callback_data="products_admin")],
+        [InlineKeyboardButton("➕ Добавить товар", callback_data="add_product")],
+        [InlineKeyboardButton("📩 Заказы", callback_data="orders_admin")]
     ])
 
-# ==========================================
-# ЧАСТЬ 2 ИЗ 4
-# КЛИЕНТСКАЯ ЧАСТЬ
-# ==========================================
 
-
-# ==========================================
-# ВЫБОР ОБЛАСТИ
-# ==========================================
-
-async def show_regions(update, context):
-    await update.message.reply_text(
-        "🇺🇦 Выберите область:",
-        reply_markup=region_keyboard(0)
-    )
-
-
-# ==========================================
-# ВЫБОР ГОРОДА
-# ==========================================
-
-async def show_cities(query, region_id, page=0):
-    with connect() as con:
-        region = con.execute(
-            "SELECT name FROM regions WHERE id=?",
-            (region_id,)
-        ).fetchone()
-
-    if not region:
-        await query.edit_message_text("Область не найдена.")
-        return
-
-    context = query.message.reply_text
-
-    await query.edit_message_text(
-        f"🏙 Область: {region[0]}\n\nВыберите город:",
-        reply_markup=city_keyboard(region_id, page)
-    )
-
-
-# ==========================================
-# ВЫБОР РАЙОНА
-# ==========================================
-
-async def show_districts(query, city_id):
-    with connect() as con:
-        city = con.execute(
-            """
-            SELECT cities.name, regions.name
-            FROM cities
-            JOIN regions ON regions.id=cities.region_id
-            WHERE cities.id=?
-            """,
-            (city_id,)
-        ).fetchone()
-
-    if not city:
-        await query.edit_message_text("Город не найден.")
-        return
-
-    await query.edit_message_text(
-        f"🏙 {city[0]}\n"
-        f"Область: {city[1]}\n\n"
-        "Выберите район:",
-        reply_markup=district_keyboard(city_id)
-    )
-
-
-# ==========================================
-# СОХРАНЕНИЕ ВЫБРАННОГО ГОРОДА
-# ==========================================
-
-async def select_city(query, context, city_id):
-    with connect() as con:
-        city = con.execute(
-            """
-            SELECT cities.name, regions.name, regions.id
-            FROM cities
-            JOIN regions ON regions.id=cities.region_id
-            WHERE cities.id=?
-            """,
-            (city_id,)
-        ).fetchone()
-
-    if not city:
-        await query.answer("Город не найден", show_alert=True)
-        return
-
-    context.user_data["city_id"] = city_id
-    context.user_data["city"] = city[0]
-    context.user_data["region"] = city[1]
-    context.user_data["region_id"] = city[2]
-    context.user_data["district"] = ""
-
-    await show_districts(query, city_id)
-
-
-# ==========================================
-# ВЫБОР РАЙОНА
-# ==========================================
-
-async def select_district(query, context, district_id):
-    with connect() as con:
-        district = con.execute(
-            """
-            SELECT districts.name, cities.id
-            FROM districts
-            JOIN cities ON cities.id=districts.city_id
-            WHERE districts.id=?
-            """,
-            (district_id,)
-        ).fetchone()
-
-    if not district:
-        await query.answer("Район не найден", show_alert=True)
-        return
-
-    context.user_data["district"] = district[0]
-
-    await show_products(query)
-
-
-# ==========================================
-# ПРОПУСК РАЙОНА
-# ==========================================
-
-async def skip_district(query, context):
-    context.user_data["district"] = ""
-    await show_products(query)
-
-
-# ==========================================
-# СПИСОК ТОВАРОВ
-# ==========================================
-
-async def show_products(query, page=0):
-    with connect() as con:
-        products = con.execute(
-            """
-            SELECT id, name
-            FROM products
-            WHERE active=1
-            ORDER BY name
-            """
-        ).fetchall()
-
-    if not products:
-        await query.edit_message_text(
-            "Пока товары не добавлены администратором."
-        )
-        return
-
-    await query.edit_message_text(
-        "🛍 Выберите товар:",
-        reply_markup=product_keyboard(page)
-    )
-
-
-# ==========================================
-# ИНФОРМАЦИЯ О ТОВАРЕ
-# ==========================================
-
-async def show_product(query, context, product_id):
-    with connect() as con:
-        product = con.execute(
-            """
-            SELECT id, name, description, photo
-            FROM products
-            WHERE id=? AND active=1
-            """,
-            (product_id,)
-        ).fetchone()
-
-        options = con.execute(
-            """
-            SELECT id, option_name, price
-            FROM product_options
-            WHERE product_id=?
-            ORDER BY id
-            """,
-            (product_id,)
-        ).fetchall()
-
-    if not product:
-        await query.answer("Товар не найден", show_alert=True)
-        return
-
-    context.user_data["product_id"] = product[0]
-    context.user_data["product"] = product[1]
-
-    text = (
-        f"📦 {product[1]}\n\n"
-        f"{product[2] or 'Описание пока не добавлено.'}\n\n"
-        "Выберите вариант:"
-    )
-
-    keyboard = []
-
-    for option_id, name, price in options:
-        keyboard.append([
-            InlineKeyboardButton(
-                f"{name} — {price:.2f}",
-                callback_data=f"option:{option_id}"
-            )
-        ])
-
-    keyboard.append(back_button("client_products"))
-
-    markup = InlineKeyboardMarkup(keyboard)
-
-    if product[3]:
-        await query.message.reply_photo(
-            photo=product[3],
-            caption=text,
-            reply_markup=markup
-        )
-        await query.delete_message()
-    else:
-        await query.edit_message_text(
-            text,
-            reply_markup=markup
-        )
-
-
-# ==========================================
-# ВЫБОР ВАРИАНТА
-# ==========================================
-
-async def select_option(query, context, option_id):
-    with connect() as con:
-        option = con.execute(
-            """
-            SELECT product_id, option_name, price
-            FROM product_options
-            WHERE id=?
-            """,
-            (option_id,)
-        ).fetchone()
-
-    if not option:
-        await query.answer("Вариант не найден", show_alert=True)
-        return
-
-    if context.user_data.get("product_id") != option[0]:
-        await query.answer("Сначала выберите товар заново.", show_alert=True)
-        return
-
-    context.user_data["option_id"] = option_id
-    context.user_data["option_name"] = option[1]
-    context.user_data["price"] = option[2]
-
-    await show_order_summary(query, context)
-
-
-# ==========================================
-# ИТОГ ВЫБОРА
-# ==========================================
-
-async def show_order_summary(query, context):
-    data = context.user_data
-
-    text = (
-        "📋 Ваш выбор:\n\n"
-        f"Область: {data.get('region', '—')}\n"
-        f"Город: {data.get('city', '—')}\n"
-        f"Район: {data.get('district') or 'Не выбран'}\n"
-        f"Товар: {data.get('product', '—')}\n"
-        f"Вариант: {data.get('option_name', '—')}\n"
-        f"Стоимость: {data.get('price', 0):.2f}\n\n"
-        "Выберите дальнейшее действие:"
-    )
-
-    keyboard = [
-        [
-            InlineKeyboardButton(
-                "Связаться с оператором",
-                callback_data="contact_operator"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "Вернуться к товарам",
-                callback_data="client_products"
-            )
-        ],
-        back_button("client_home")
-    ]
-
-    await query.edit_message_text(
-        text,
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-# ==========================================
-# СОЗДАНИЕ ЗАЯВКИ
-# ==========================================
-
-async def create_request(query, context):
-    data = context.user_data
-
-    required = [
-        "city",
-        "region",
-        "product",
-        "option_name",
-        "price"
-    ]
-
-    if any(key not in data for key in required):
-        await query.answer(
-            "Сначала завершите выбор города и товара.",
-            show_alert=True
-        )
-        return
-
-    with connect() as con:
-        con.execute(
-            """
-            INSERT INTO requests (
-                user_id,
-                region,
-                city,
-                district,
-                product,
-                option_name,
-                price,
-                created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                query.from_user.id,
-                data["region"],
-                data["city"],
-                data.get("district", ""),
-                data["product"],
-                data["option_name"],
-                data["price"],
-                datetime.now().isoformat()
-            )
-        )
-
-    await query.edit_message_text(
-        "Ваша заявка сохранена.\n"
-        "Оператор сможет связаться с вами через бота."
-    )
-
-    if ADMIN_ID:
-        await context.bot.send_message(
-            ADMIN_ID,
-            "📩 Новая заявка!\n\n"
-            f"Клиент: {query.from_user.id}\n"
-            f"Город: {data['city']}\n"
-            f"Товар: {data['product']}\n"
-            f"Вариант: {data['option_name']}"
-        )
-
-
-# ==========================================
-# ДОПОЛНИТЕЛЬНЫЕ РАЗДЕЛЫ
-# ==========================================
-
-async def show_answer(query, key):
-    await query.edit_message_text(
-        get_answer(key),
-        reply_markup=InlineKeyboardMarkup([
-            back_button("client_home")
-        ])
-    )
-
-
-# ==========================================
-# ВОЗВРАТ В ГЛАВНОЕ МЕНЮ
-# ==========================================
-
-async def return_client_home(query):
-    await query.message.reply_text(
-        "Главное меню:",
-        reply_markup=client_menu()
-    )
-
-# ==========================================
-# ЧАСТЬ 3 ИЗ 4 — АДМИН-ПАНЕЛЬ
-# ==========================================
-
-def admin_inline_menu():
-    items = [
-        ("📦 Товары", "adm_products"),
-        ("🏙 Города", "adm_regions"),
-        ("✏️ Ответы", "adm_answers"),
-        ("📩 Заявки", "adm_requests"),
-        ("⬅️ Выход", "client_home")
-    ]
+def back_menu():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(n, callback_data=c)]
-        for n, c in items
+        [InlineKeyboardButton("⬅️ Назад", callback_data="catalog")]
     ])
 
 
-async def show_admin_panel(query):
-    await query.edit_message_text(
-        "⚙️ ПАНЕЛЬ АДМИНИСТРАТОРА",
-        reply_markup=admin_inline_menu()
-    )
+# =============== START ===============
 
-
-# ТОВАРЫ
-
-async def admin_products_screen(query):
-    with connect() as con:
-        rows = con.execute(
-            "SELECT id,name FROM products ORDER BY id DESC"
-        ).fetchall()
-
-    keyboard = [
-        [InlineKeyboardButton(
-            name, callback_data=f"adm_product:{pid}"
-        )]
-        for pid, name in rows
-    ]
-
-    keyboard += [
-        [InlineKeyboardButton("➕ Добавить товар", callback_data="adm_add_product")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="adm_panel")]
-    ]
-
-    await query.edit_message_text(
-        "📦 Управление товарами:",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_product_screen(query, pid):
-    with connect() as con:
-        p = con.execute(
-            "SELECT name,description,photo FROM products WHERE id=?",
-            (pid,)
-        ).fetchone()
-
-    if not p:
-        await query.answer("Товар не найден", show_alert=True)
-        return
-
-    keyboard = [
-        [InlineKeyboardButton("Название", callback_data=f"edit_name:{pid}")],
-        [InlineKeyboardButton("Описание", callback_data=f"edit_description:{pid}")],
-        [InlineKeyboardButton("Фото", callback_data=f"edit_photo:{pid}")],
-        [InlineKeyboardButton("Цены", callback_data=f"edit_prices:{pid}")],
-        [InlineKeyboardButton("Удалить", callback_data=f"delete_product:{pid}")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="adm_products")]
-    ]
-
-    await query.edit_message_text(
-        f"📦 {p[0]}\nОписание: {p[1] or 'Нет'}\n"
-        f"Фото: {'Есть' if p[2] else 'Нет'}",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_add_product_start(query, context):
-    context.user_data["admin_action"] = "product_name"
-    await query.edit_message_text("Отправьте название товара:")
-
-
-# ЦЕНЫ
-
-async def admin_prices_screen(query, pid):
-    with connect() as con:
-        rows = con.execute(
-            "SELECT id,option_name,price FROM product_options WHERE product_id=?",
-            (pid,)
-        ).fetchall()
-
-    keyboard = [
-        [InlineKeyboardButton(
-            f"{name} — {price:.2f}",
-            callback_data=f"adm_option:{oid}"
-        )]
-        for oid, name, price in rows
-    ]
-
-    keyboard += [
-        [InlineKeyboardButton("➕ Добавить вариант", callback_data=f"adm_addoption:{pid}")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data=f"adm_product:{pid}")]
-    ]
-
-    await query.edit_message_text(
-        "💰 Варианты и цены:",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_option_screen(query, oid):
-    with connect() as con:
-        row = con.execute(
-            "SELECT product_id,option_name,price FROM product_options WHERE id=?",
-            (oid,)
-        ).fetchone()
-
-    if not row:
-        await query.answer("Вариант не найден", show_alert=True)
-        return
-
-    pid, name, price = row
-
-    keyboard = [
-        [InlineKeyboardButton("Изменить название", callback_data=f"adm_option_name:{oid}")],
-        [InlineKeyboardButton("Изменить цену", callback_data=f"adm_option_price:{oid}")],
-        [InlineKeyboardButton("Удалить", callback_data=f"adm_delete_option:{oid}")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data=f"adm_prices:{pid}")]
-    ]
-
-    await query.edit_message_text(
-        f"{name}\nЦена: {price:.2f}",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-# ОБЛАСТИ И ГОРОДА
-
-async def admin_regions_screen(query):
-    rows = get_regions()
-
-    keyboard = [
-        [InlineKeyboardButton(name, callback_data=f"adm_region:{rid}")]
-        for rid, name in rows
-    ]
-
-    keyboard += [
-        [InlineKeyboardButton("➕ Добавить область", callback_data="adm_add_region")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="adm_panel")]
-    ]
-
-    await query.edit_message_text(
-        "🏙 Области:",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_region_screen(query, rid):
-    with connect() as con:
-        row = con.execute(
-            "SELECT name FROM regions WHERE id=?", (rid,)
-        ).fetchone()
-
-    if not row:
-        await query.answer("Область не найдена", show_alert=True)
-        return
-
-    cities = get_cities(rid)
-
-    keyboard = [
-        [InlineKeyboardButton(name, callback_data=f"adm_city:{cid}")]
-        for cid, name in cities
-    ]
-
-    keyboard += [
-        [InlineKeyboardButton("➕ Добавить город", callback_data=f"adm_add_city:{rid}")],
-        [InlineKeyboardButton("Изменить область", callback_data=f"adm_edit_region:{rid}")],
-        [InlineKeyboardButton("Удалить область", callback_data=f"adm_delete_region:{rid}")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="adm_regions")]
-    ]
-
-    await query.edit_message_text(
-        f"Область: {row[0]}\nГородов: {len(cities)}",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_city_screen(query, cid):
-    with connect() as con:
-        row = con.execute(
-            "SELECT name,region_id FROM cities WHERE id=?", (cid,)
-        ).fetchone()
-
-    if not row:
-        await query.answer("Город не найден", show_alert=True)
-        return
-
-    districts = get_districts(cid)
-
-    keyboard = [
-        [InlineKeyboardButton(name, callback_data=f"adm_district:{did}")]
-        for did, name in districts
-    ]
-
-    keyboard += [
-        [InlineKeyboardButton("➕ Добавить район", callback_data=f"adm_add_district:{cid}")],
-        [InlineKeyboardButton("Изменить город", callback_data=f"adm_edit_city:{cid}")],
-        [InlineKeyboardButton("Удалить город", callback_data=f"adm_delete_city:{cid}")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data=f"adm_region:{row[1]}")]
-    ]
-
-    await query.edit_message_text(
-        f"Город: {row[0]}\nРайонов: {len(districts)}",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_district_screen(query, did):
-    with connect() as con:
-        row = con.execute(
-            "SELECT name,city_id FROM districts WHERE id=?", (did,)
-        ).fetchone()
-
-    if not row:
-        await query.answer("Район не найден", show_alert=True)
-        return
-
-    keyboard = [
-        [InlineKeyboardButton("Изменить район", callback_data=f"adm_edit_district:{did}")],
-        [InlineKeyboardButton("Удалить район", callback_data=f"adm_delete_district:{did}")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data=f"adm_city:{row[1]}")]
-    ]
-
-    await query.edit_message_text(
-        f"Район: {row[0]}",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-# ДОБАВЛЕНИЕ ГОРОДОВ
-
-async def admin_add_region_start(query, context):
-    context.user_data["admin_action"] = "region_name"
-    await query.edit_message_text("Название новой области:")
-
-
-async def admin_add_city_start(query, context, rid):
-    context.user_data["admin_action"] = "city_name"
-    context.user_data["admin_region_id"] = rid
-    await query.edit_message_text("Название нового города:")
-
-
-async def admin_add_district_start(query, context, cid):
-    context.user_data["admin_action"] = "district_name"
-    context.user_data["admin_city_id"] = cid
-    await query.edit_message_text("Название нового района:")
-
-
-# ОТВЕТЫ
-
-ANSWER_NAMES = {
-    "chat": "💬 Чат",
-    "forum": "👥 Форум",
-    "taxi": "🚕 Такси",
-    "post": "📦 Почта"
-}
-
-
-async def admin_answers_screen(query):
-    keyboard = [
-        [InlineKeyboardButton(name, callback_data=f"adm_answer:{key}")]
-        for key, name in ANSWER_NAMES.items()
-    ]
-
-    keyboard.append([
-        InlineKeyboardButton("⬅️ Назад", callback_data="adm_panel")
-    ])
-
-    await query.edit_message_text(
-        "✏️ Выберите ответ для изменения:",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_answer_edit_start(query, context, key):
-    if key not in ANSWER_NAMES:
-        await query.answer("Неизвестный ответ", show_alert=True)
-        return
-
-    context.user_data["admin_action"] = "answer_edit"
-    context.user_data["answer_key"] = key
-
-    await query.edit_message_text(
-        f"Текущий ответ:\n{get_answer(key)}\n\n"
-        "Отправьте новый текст:"
-    )
-
-
-# ЗАЯВКИ
-
-async def admin_requests_screen(query):
-    with connect() as con:
-        rows = con.execute(
-            "SELECT id,user_id,city,product,status FROM requests ORDER BY id DESC LIMIT 30"
-        ).fetchall()
-
-    keyboard = [
-        [InlineKeyboardButton(
-            f"#{r[0]} | {r[2] or '—'} | {r[4]}",
-            callback_data=f"adm_request:{r[0]}"
-        )]
-        for r in rows
-    ]
-
-    keyboard.append([
-        InlineKeyboardButton("⬅️ Назад", callback_data="adm_panel")
-    ])
-
-    await query.edit_message_text(
-        f"📩 Заявки: {len(rows)}",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_request_screen(query, rid):
-    with connect() as con:
-        row = con.execute(
-            "SELECT user_id,region,city,district,product,option_name,price,status "
-            "FROM requests WHERE id=?", (rid,)
-        ).fetchone()
-
-    if not row:
-        await query.answer("Заявка не найдена", show_alert=True)
-        return
-
-    uid, region, city, district, product, option, price, status = row
-
-    keyboard = [
-        [InlineKeyboardButton("✉️ Ответить", callback_data=f"adm_reply:{uid}")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="adm_requests")]
-    ]
-
-    await query.edit_message_text(
-        f"Заявка #{rid}\nКлиент: {uid}\n"
-        f"Область: {region}\nГород: {city}\nРайон: {district}\n"
-        f"Товар: {product}\nВариант: {option}\n"
-        f"Цена: {price}\nСтатус: {status}",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-
-
-async def admin_reply_start(query, context, uid):
-    context.user_data["admin_action"] = "manual_reply"
-    context.user_data["reply_user_id"] = uid
-    await query.edit_message_text(
-        f"Напишите сообщение для клиента {uid}:"
-    )
-
-
-# ПРОВЕРКА ПРАВ
-
-async def admin_only(query):
-    if not is_admin(query.from_user.id):
-        await query.answer("Доступ запрещён", show_alert=True)
-        return False
-    return True
-
-
-# КОНЕЦ ЧАСТИ 3
-
-# ==========================================
-# ЧАСТЬ 4 ИЗ 4 — ОБРАБОТЧИКИ И ЗАПУСК
-# ==========================================
-
-# START
-
-async def start(update, context):
-    save_user(update.effective_user)
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
-
     await update.message.reply_text(
-        "Добро пожаловать!\n\nВыберите раздел:",
-        reply_markup=client_menu()
+        "Добро пожаловать!\nВыберите нужный раздел:",
+        reply_markup=main_menu()
     )
 
 
-async def admin_start(update, context):
+async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("Доступ запрещён.")
         return
 
+    context.user_data.clear()
     await update.message.reply_text(
-        "⚙️ Панель администратора:",
+        "⚙️ Панель администратора",
         reply_markup=admin_menu()
     )
 
-    await update.message.reply_text(
-        "Выберите управление:",
-        reply_markup=admin_inline_menu()
+
+# =============== CATALOG ===============
+
+async def show_catalog(message):
+    with db() as con:
+        products = con.execute(
+            "SELECT id,name,price FROM products ORDER BY id DESC"
+        ).fetchall()
+
+    if not products:
+        await message.reply_text("Каталог пока пуст.")
+        return
+
+    buttons = [
+        [InlineKeyboardButton(
+            f"{name} — {price:.2f}",
+            callback_data=f"product:{pid}"
+        )]
+        for pid, name, price in products
+    ]
+
+    await message.reply_text(
+        "🛍 Выберите товар:",
+        reply_markup=InlineKeyboardMarkup(buttons)
     )
 
 
-# ==========================================
-# ОБРАБОТКА КНОПОК
-# ==========================================
+async def show_product(query, pid):
+    with db() as con:
+        p = con.execute(
+            "SELECT name,description,price,photo FROM products WHERE id=?",
+            (pid,)
+        ).fetchone()
 
-async def button_handler(update, context):
-    query = update.callback_query
-    data = query.data
-    admin = is_admin(query.from_user.id)
-
-    if data.startswith("adm_") and not admin:
-        await query.answer("Доступ запрещён", show_alert=True)
+    if not p:
+        await query.message.reply_text("Товар не найден.")
         return
 
-    await query.answer()
+    name, description, price, photo = p
 
-    # ГЛАВНОЕ МЕНЮ
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton(
+            "🛒 Выбрать товар",
+            callback_data=f"choose:{pid}"
+        )],
+        [InlineKeyboardButton("⬅️ Каталог", callback_data="catalog")]
+    ])
 
-    if data == "client_home":
-        context.user_data.clear()
+    caption = (
+        f"📦 {name}\n\n"
+        f"{description or ''}\n\n"
+        f"Цена: {price:.2f}"
+    )
+
+    if photo:
+        await query.message.reply_photo(
+            photo=photo,
+            caption=caption,
+            reply_markup=keyboard
+        )
+    else:
         await query.message.reply_text(
-            "Главное меню:",
-            reply_markup=client_menu()
+            caption,
+            reply_markup=keyboard
+        )
+
+
+# =============== BUTTON HANDLER ===============
+
+async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    data = q.data
+    uid = q.from_user.id
+
+    if data.startswith(("products_admin", "add_product",
+                        "orders_admin", "del_product:", "reply:")):
+        if not is_admin(uid):
+            return
+
+    if data == "catalog":
+        await show_catalog(q.message)
+        return
+
+    if data == "info":
+        await q.message.reply_text(
+            "Для вопросов и помощи напишите администратору."
         )
         return
 
-    if data == "admin_home" or data == "adm_panel":
-        if
+    if data == "products_admin":
+        with db() as con:
+            rows = con.execute(
+                "SELECT id,name,price FROM products"
+            ).fetchall()
+
+        buttons_list = [
+            [InlineKeyboardButton(
+                f"❌ {name} ({price:.2f})",
+                callback_data=f"del_product:{pid}"
+            )]
+            for pid, name, price in rows
+        ]
+
+        buttons_list.append([
+            InlineKeyboardButton("⬅️ Назад", callback_data="admin_back")
+        ])
+
+        await q.message.reply_text(
+            "Товары. Нажмите на товар, чтобы удалить:",
+            reply_markup=InlineKeyboardMarkup(buttons_list)
+        )
+        return
+
+    if data == "admin_back":
+        await q.message.reply_text(
+            "Панель администратора:",
+            reply_markup=admin_menu()
+        )
+        return
+
+    if data.startswith("del_product:"):
+        pid = int(data.split(":")[1])
+        with db() as con:
+            con.execute("DELETE FROM products WHERE id=?", (pid,))
+
+        await q.message.reply_text("Товар удалён.")
+        return
+
+    if data == "add_product":
+        context.user_data["action"] = "name"
+        await q.message.reply_text("Введите название товара:")
+        return
+
+    if data == "orders_admin":
+        with db() as con:
+            rows = con.execute(
+                "SELECT id,product,status FROM orders ORDER BY id DESC LIMIT 20"
+            ).fetchall()
+
+        if not rows:
+            await q.message.reply_text("Заказов пока нет.")
+            return
+
+        for oid, product, status in rows:
+            await q.message.reply_text(
+                f"Заказ #{oid}\n{product}\nСтатус: {status}",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        "✉️ Ответить",
+                        callback_data=f"reply:{oid}"
+                    )
+                ]])
+            )
+        return
+
+    if data.startswith("reply:"):
+        oid = int(data.split(":")[1])
+        with db() as con:
+            row = con.execute(
+                "SELECT user_id FROM orders WHERE id=?", (oid,)
+            ).fetchone()
+
+        if not row:
+            await q.message.reply_text("Заказ не найден.")
+            return
+
+        context.user_data["action"] = "reply"
+        context.user_data["reply_uid"] = row[0]
+        await q.message.reply_text("Напишите ответ клиенту:")
+        return
+
+    if data.startswith("product:"):
+        await show_product(q, int(data.split(":")[1]))
+        return
+
+    if data.startswith("choose:"):
+        pid = int(data.split(":")[1])
+
+        with db() as con:
+            p = con.execute(
+                "SELECT name,price FROM products WHERE id=?", (pid,)
+            ).fetchone()
+
+        if not p:
+            await q.message.reply_text("Товар не найден.")
+            return
+
+        context.user_data["pid"] = pid
+        context.user_data["product"] = p[0]
+        context.user_data["price"] = p[1]
+
+        keyboard = [
+            [InlineKeyboardButton(
+                str(n), callback_data=f"quantity:{n}"
+            ) for n in (1, 2, 3, 4, 5)]
+        ]
+
+        await q.message.reply_text(
+            "Выберите количество:",
+            reply_markup=InlineKeyboardMarkup(keyboard)
+        )
+        return
+
+    if data.startswith("quantity:"):
+        qty = int(data.split(":")[1])
+
+        if qty < 1 or qty > 5:
+            return
+
+        context.user_data["quantity"] = qty
+        context.user_data["action"] = "city"
+
+        await q.message.reply_text("Введите город доставки:")
+        return
+
+    if data.startswith("payment:"):
+        payment = data.split(":")[1]
+
+        if payment not in ("transfer", "delivery"):
+            return
+
+        product = context.user_data.get("product")
+        price = context.user_data.get("price")
+        qty = context.user_data.get("quantity")
+        city = context.user_data.get("city")
+        address = context.user_data.get("address")
+
+        if not all((product, price, qty, city, address)):
+            await q.message.reply_text("Заказ заполнен не полностью.")
+            return
+
+        total = price * qty
+
+        with db() as con:
+            cur = con.execute("""
+                INSERT INTO orders(
+                    user_id,product,quantity,price,city,address,payment
+                ) VALUES(?,?,?,?,?,?,?)
+            """, (
+                uid, product, qty, total, city, address, payment
+            ))
+            oid = cur.lastrowid
+
+        payment_name = (
+            "Банковский перевод" if payment == "transfer"
+            else "Оплата при получении"
+        )
+
+        await context.bot.send_message(
+            ADMIN_ID,
+            f"📩 НОВЫЙ ЗАКАЗ #{oid}\n\n"
+            f"Клиент: {uid}\n"
+            f"Товар: {product}\n"
+            f"Количество: {qty}\n"
+            f"Сумма: {total:.2f}\n"
+            f"Город: {city}\n"
+            f"Адрес: {address}\n"
+            f"Оплата: {payment_name}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "✉️ Ответить клиенту",
+                    callback_data=f"reply:{oid}"
+                )
+            ]])
+        )
+
+        await q.message.reply_text(
+            f"✅ Заказ #{oid} оформлен!\n\n"
+            f"Товар: {product}\n"
+            f"Количество: {qty}\n"
+            f"Сумма: {total:.2f}\n"
+            f"Город: {city}\n"
+            f"Адрес: {address}\n"
+            f"Оплата: {payment_name}\n\n"
+            "Ожидайте ответа администратора."
+        )
+
+        context.user_data.clear()
+        return
+
+
+# =============== TEXT HANDLER ===============
+
+async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    text = update.message.text
+    action = context.user_data.get("action")
+
+    if is_admin(uid):
+
+        if action == "reply":
+            target = context.user_data["reply_uid"]
+
+            try:
+                await context.bot.send_message(
+                    target, f"Сообщение администратора:\n\n{text}"
+                )
+                await update.message.reply_text("Ответ отправлен.")
+            except Exception:
+                await update.message.reply_text(
+                    "Не удалось отправить сообщение."
+                )
+
+            context.user_data.clear()
+            return
+
+        if action == "name":
+            context.user_data["new_name"] = text
+            context.user_data["action"] = "description"
+            await update.message.reply_text("Введите описание товара:")
+            return
+
+        if action == "description":
+            context.user_data["new_description"] = text
+            context.user_data["action"] = "price"
+            await update.message.reply_text("Введите цену числом:")
+            return
+
+        if action == "price":
+            try:
+                price = float(text.replace(",", "."))
+                if price <= 0:
+                    raise ValueError
+            except ValueError:
+                await update.message.reply_text("Введите правильную цену.")
+                return
+
+            context.user_data["new_price"] = price
+            context.user_data["action"] = "photo"
+
+            await update.message.reply_text(
+                "Отправьте фотографию товара.\n"
+                "Или напишите ПРОПУСТИТЬ."
+            )
+            return
+
+    if action == "photo" and is_admin(uid):
+        if text.upper() == "ПРОПУСТИТЬ":
+            with db() as con:
+                con.execute("""
+                    INSERT INTO products(name,description,price)
+                    VALUES(?,?,?)
+                """, (
+                    context.user_data["new_name"],
+                    context.user_data["new_description"],
+                    context.user_data["new_price"]
+                ))
+
+            context.user_data.clear()
+            await update.message.reply_text("✅ Товар добавлен.")
+        else:
+            await update.message.reply_text(
+                "Отправьте фото или напишите ПРОПУСТИТЬ."
+            )
+        return
+
+    if action == "city":
+        context.user_data["city"] = text
+        context.user_data["action"] = "address"
+        await update.message.reply_text("Введите адрес доставки:")
+        return
+
+    if action == "address":
+        context.user_data["address"] = text
+        context.user_data["action"] = None
+
+        await update.message.reply_text(
+            "Выберите способ оплаты:",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton(
+                    "💳 Банковский перевод",
+                    callback_data="payment:transfer"
+                )],
+                [InlineKeyboardButton(
+                    "📦 Оплата при получении",
+                    callback_data="payment:delivery"
+                )]
+            ])
+        )
+        return
+
+    await update.message.reply_text(
+        "Выберите раздел меню:",
+        reply_markup=main_menu()
+    )
+
+
+# =============== PHOTO HANDLER ===============
+
+async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update.effective_user.id):
+        return
+
+    if context.user_data.get("action") != "photo":
+        return
+
+    photo = update.message.photo[-1].file_id
+
+    with db() as con:
+        con.execute("""
+            INSERT INTO products(name,description,price,photo)
+            VALUES(?,?,?,?)
+        """, (
+            context.user_data["new_name"],
+            context.user_data["new_description"],
+            context.user_data["new_price"],
+            photo
+        ))
+
+    context.user_data.clear()
+    await update.message.reply_text("✅ Товар с фотографией добавлен!")
+
+
+# =============== ERROR HANDLER ===============
+
+async def error_handler(update, context):
+    log.exception("Bot error", exc_info=context.error)
+
+
+# =============== RUN ===============
+
+def main():
+    init_db()
+
+    app = Application.builder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("admin", admin))
+
+    app.add_handler(CallbackQueryHandler(buttons))
+    app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler)
+    )
+
+    app.add_error_handler(error_handler)
+
+    log.info("BOT STARTED")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
