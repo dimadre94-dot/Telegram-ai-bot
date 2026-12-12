@@ -1211,3 +1211,4 @@ async def button_handler(update, context):
     # ОБЛАСТИ
 
     if data.startswith("regions_page:"):
+page = int(data.split(":")[1])
